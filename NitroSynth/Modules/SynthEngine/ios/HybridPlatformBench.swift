@@ -4,6 +4,8 @@ internal import NitroModules
 internal import UIKit
 
 final class HybridPlatformBench: HybridPlatformBenchSpec {
+  private let cachedDevice = UIDevice.current
+
   required override init() throws {
     try super.init()
   }
@@ -35,6 +37,10 @@ final class HybridPlatformBench: HybridPlatformBenchSpec {
 
   func deviceModel() throws -> String {
     return UIDevice.current.model
+  }
+
+  func cachedDeviceModel() throws -> String {
+    return cachedDevice.model
   }
 }
 

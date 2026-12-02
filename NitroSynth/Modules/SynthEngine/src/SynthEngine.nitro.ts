@@ -127,5 +127,6 @@ export declare class PlatformBench extends HybridObject {
   sha256(data: ArrayBuffer): string
   sha256String(input: string): string
   deviceModel(): string
+  cachedDeviceModel(): string
 }
 export * from '#nitro/PlatformBench'

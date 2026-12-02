@@ -125,21 +125,6 @@ export async function runVerifiedBenchmarkSuite(): Promise<BenchmarkSuiteResult>
     const swiftUs = measured.aUs
     const nsUs = measured.bUs
 
-    // Diagnostic only: cached receiver (const dev = UIDevice.currentDevice; dev.model)
-    let nsCachedUs = 0
-    if (nsStatus.installed) {
-      const dev = UIDevice.currentDevice
-      const cachedRounds: number[] = []
-      for (let r = 0; r < rounds; r++) {
-        const t0 = performance.now()
-        for (let i = 0; i < itersPerRound; i++) {
-          nsModel = dev.model
-        }
-        cachedRounds.push(((performance.now() - t0) * 1000) / itersPerRound)
-      }
-      nsCachedUs = median(cachedRounds)
-    }
-
     const verified = !nsStatus.installed || swiftModel === nsModel
     const deltaPct = swiftUs > 0 && nsUs > 0 ? ((nsUs - swiftUs) / swiftUs) * 100 : 0
     const comparisonNote =
@@ -156,7 +141,6 @@ export async function runVerifiedBenchmarkSuite(): Promise<BenchmarkSuiteResult>
       swiftRoundsUs: measured.aRoundsUs,
       nsUs,
       nsRoundsUs: measured.bRoundsUs,
-      nsCachedDiagnosticUs: nsCachedUs,
       swiftModel,
       nsModel,
       verified,
@@ -164,7 +148,7 @@ export async function runVerifiedBenchmarkSuite(): Promise<BenchmarkSuiteResult>
 
     groups.push({
       id: 'device-prop',
-      title: 'UIKit SDK Read: UIDevice.current.model',
+      title: 'UIKit SDK Read: UIDevice.current.model (Unhoisted)',
       subtitle: 'Symmetric unhoisted UIKit NSString read: NativeScript ObjC JSI vs compiled Nitro v1 Swift',
       iterations: itersPerRound * rounds,
       rounds,
@@ -176,14 +160,97 @@ export async function runVerifiedBenchmarkSuite(): Promise<BenchmarkSuiteResult>
           tag: 'nativescript',
           perCallUs: nsUs,
           displayValue: formatLatency(nsUs),
-          detail: 'UIDevice.currentDevice.model (unhoisted) · hot-reloadable TS',
+          detail: 'UIDevice.currentDevice.model (2 JS→ObjC crossings/iter)',
         },
         {
           name: 'Nitro v1 Swift Module',
           tag: 'nitro-swift',
           perCallUs: swiftUs,
           displayValue: formatLatency(swiftUs),
-          detail: 'UIDevice.current.model via HybridPlatformBench.swift + Nitrogen',
+          detail: 'UIDevice.current.model via HybridPlatformBench.swift (1 crossing/iter)',
+        },
+      ],
+    })
+  }
+
+  // -------------------------------------------------------------------------
+  // 1b. Apples-to-Apples UIKit Read (Cached Receiver): dev.model
+  //     Strictly symmetric: BOTH lanes cache UIDevice.current once, then read .model (1 crossing each).
+  //     5 alternating rounds (AB/BA) x 20,000 iters, median reported.
+  // -------------------------------------------------------------------------
+  {
+    const rounds = 5
+    const itersPerRound = 20000
+    const dev = nsStatus.installed ? UIDevice.currentDevice : null
+    let swiftModel = ''
+    let nsModel = ''
+
+    for (let i = 0; i < 500; i++) {
+      swiftModel = swift.cachedDeviceModel()
+      if (dev) nsModel = dev.model
+    }
+
+    const measured = measureAlternatingPair(
+      rounds,
+      itersPerRound,
+      (iters) => {
+        for (let i = 0; i < iters; i++) {
+          swiftModel = swift.cachedDeviceModel()
+        }
+      },
+      (iters) => {
+        if (!dev) return
+        for (let i = 0; i < iters; i++) {
+          nsModel = dev.model
+        }
+      },
+    )
+
+    const swiftUs = measured.aUs
+    const nsUs = measured.bUs
+    const verified = !dev || swiftModel === nsModel
+    const deltaPct = swiftUs > 0 && nsUs > 0 ? ((nsUs - swiftUs) / swiftUs) * 100 : 0
+    const comparisonNote =
+      deltaPct <= -1
+        ? `${Math.abs(deltaPct).toFixed(1)}% faster · 0 Swift written`
+        : deltaPct >= 1
+          ? `+${deltaPct.toFixed(1)}% vs compiled Swift · 0 Swift written`
+          : 'Within 1% parity · 0 Swift written'
+
+    rawTelemetry.cachedDeviceModel = {
+      rounds,
+      itersPerRound,
+      swiftUs,
+      swiftRoundsUs: measured.aRoundsUs,
+      nsUs,
+      nsRoundsUs: measured.bRoundsUs,
+      swiftModel,
+      nsModel,
+      verified,
+    }
+
+    groups.push({
+      id: 'device-prop-cached',
+      title: 'UIKit Cached Receiver: dev.model (1 Crossing Each)',
+      subtitle: 'Symmetric cached UIDevice receiver: NativeScript dev.model vs Swift cachedDevice.model',
+      iterations: itersPerRound * rounds,
+      rounds,
+      verified,
+      verificationNote: `Both returned "${swiftModel}" · median of ${rounds} alternating rounds · ${comparisonNote}`,
+      lanes: [
+        {
+          name: 'NativeScript ObjC dev.model (0 Swift)',
+          tag: 'nativescript',
+          perCallUs: nsUs,
+          displayValue: formatLatency(nsUs),
+          detail: 'const dev = UIDevice.currentDevice; dev.model · hot-reloadable TS',
+        },
+        {
+          name: 'Nitro v1 Swift cachedDevice.model',
+          tag: 'nitro-swift',
+          perCallUs: swiftUs,
+          displayValue: formatLatency(swiftUs),
+          detail: 'private let cachedDevice = UIDevice.current; cachedDevice.model',
         },
       ],
     })

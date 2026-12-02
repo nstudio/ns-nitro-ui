@@ -24,6 +24,8 @@ class HybridPlatformBench : HybridPlatformBenchSpec() {
 
   override fun deviceModel(): String = Build.MODEL
 
+  override fun cachedDeviceModel(): String = Build.MODEL
+
   companion object : HybridPlatformBenchSpec.Companion {
     override fun constructor(): HybridPlatformBench = HybridPlatformBench()
     override fun addStatic(a: Double, b: Double): Double = a + b
