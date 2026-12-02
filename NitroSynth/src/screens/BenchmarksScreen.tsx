@@ -4,6 +4,7 @@ import {
   ScrollViewContent,
   TapGestureRecognizer,
   Text,
+  useSafeAreaInsets,
   View,
 } from 'nitro-ui-renderer'
 import {
@@ -104,6 +105,7 @@ function BenchmarkSpecCard({ group }: { group: BenchmarkGroup }) {
 }
 
 export function BenchmarksScreen() {
+  const safeArea = useSafeAreaInsets()
   const [result, setResult] = useState<BenchmarkSuiteResult | null>(null)
   const [running, setRunning] = useState(false)
 
@@ -143,11 +145,11 @@ export function BenchmarksScreen() {
 
   return (
     <View layout={{ flex: 1 }} style={{ background: HARDWARE.chassisBg }}>
-      <ScrollView layout={{ flex: 1 }}>
+      <ScrollView contentInsetAdjustmentBehavior="never" layout={{ flex: 1 }}>
         <ScrollViewContent
           layout={{
-            paddingTop: 12,
-            paddingBottom: 32,
+            paddingTop: safeArea.top + 8,
+            paddingBottom: Math.max(28, safeArea.bottom + 16),
             paddingHorizontal: 20,
             gap: 14,
           }}

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { getRegisteredHybridClasses } from 'app-nativescript'
-import { ScrollView, ScrollViewContent, Text, View } from 'nitro-ui-renderer'
+import { ScrollView, ScrollViewContent, Text, useSafeAreaInsets, View } from 'nitro-ui-renderer'
 import { JunoButton } from '../components/JunoButton'
 import { NStudioActionBarMark } from '../components/NStudioActionBarMark'
 import { junoAudio, type ReverbHallPreset } from '../native/audioEngine'
@@ -56,6 +56,7 @@ const HALL_OPTIONS: { id: ReverbHallPreset; label: string }[] = [
 ]
 
 export function BridgeScreen() {
+  const safeArea = useSafeAreaInsets()
   const [device, setDevice] = useState<LiveDeviceTelemetry | null>(null)
   const [hybridClasses, setHybridClasses] = useState<string[]>([])
   const [activeHall, setActiveHall] = useState<ReverbHallPreset>(() => junoAudio.getReverbPreset())
@@ -77,11 +78,11 @@ export function BridgeScreen() {
 
   return (
     <View layout={{ flex: 1 }} style={{ background: HARDWARE.chassisBg }}>
-      <ScrollView layout={{ flex: 1 }}>
+      <ScrollView contentInsetAdjustmentBehavior="never" layout={{ flex: 1 }}>
         <ScrollViewContent
           layout={{
-            paddingTop: 12,
-            paddingBottom: 32,
+            paddingTop: safeArea.top + 8,
+            paddingBottom: Math.max(28, safeArea.bottom + 16),
             paddingHorizontal: 20,
             gap: 14,
           }}
