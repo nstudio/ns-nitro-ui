@@ -216,13 +216,13 @@ export function BenchmarksScreen() {
 
               <View layout={{ flex: 1, gap: 2 }}>
                 <Text fontSize={11} fontWeight="bold" color={HARDWARE.inkDim}>
-                  NATIVE RELOAD
+                  NITRO V1 DELTA
                 </Text>
                 <Text fontSize={22} fontWeight="bold" color={HARDWARE.vermilionBright}>
-                  ~0.3 s
+                  {`${result.nitroCxxDeltaPct >= 0 ? '+' : ''}${result.nitroCxxDeltaPct.toFixed(1)}%`}
                 </Text>
                 <Text fontSize={11} color={HARDWARE.inkMuted}>
-                  vs ~13 s Xcode
+                  {result.nitroPreAttachCaptured ? 'Measured pre→post' : 'Post-attach only'}
                 </Text>
               </View>
 
@@ -274,7 +274,7 @@ export function BenchmarksScreen() {
                 {`METHODOLOGY  ·  CAPTURED ${result.timestamp}`}
               </Text>
               <Text fontSize={10} color={HARDWARE.inkDim}>
-                {`Why pair both on one Static Hermes VM: NativeScript matches or beats compiled Swift Nitro on direct UIKit/ObjC calls (~1.1 µs), shares raw zero-copy buffers with Nitro C++ DSP, and unlocks ~0.3 s Fast Refresh across Apple's SDKs — while Nitro v1 C++/Swift keeps sub-150 ns tight kernels intact (${result.metadataMB.toFixed(1)} MB dev metadata; pruned release builds shrink to ~430 KB / ~4 ms attach).`}
+                {`Methodology: 5 alternating rounds per pair (median reported). UIDevice.current.model runs unhoisted in both NativeScript and Swift. Nitro v1 C++/Swift baselines are captured before NativeScript attaches (${result.metadataMB.toFixed(1)} MB SDK metadata).`}
               </Text>
             </View>
           )}

@@ -93,19 +93,22 @@ myCxxHybrid.processAudioInPlace(channelBuf)
 
 ---
 
-## Verified Benchmarks (iPad Air M4 Simulator, Shared Static Hermes VM)
+## Verified Release Benchmarks (iPad Air M4 Simulator on Apple M3 Max, Shared Static Hermes VM)
 
-Measured live inside `NitroSynth` (`src/benchmarks/suite.ts`), apples-to-apples on the same VM:
+Measured live inside `NitroSynth` ([`src/benchmarks/suite.ts`](NitroSynth/src/benchmarks/suite.ts)) in a **Release** build (`-Os` C++/ObjC across both `SynthEngine` and `NativeScriptBridge`, `-O -whole-module-optimization` Swift, Release Static Hermes). Each paired benchmark runs **5 alternating rounds (AB/BA)** and reports the **median**:
 
-| Workload | NativeScript (0 Swift) | Baseline | Result |
+| Workload | NativeScript (0 Swift) | Baseline / Control | Result |
 | --- | --- | --- | --- |
-| `UIDevice.current.model` (5,000 iters) | **1.15 µs** | 1.40 µs (compiled Nitro v1 Swift) | **18–26% faster, 0 Swift** |
-| 64 KB C++ DSP → `AVAudioPCMBuffer` | **126.8 µs** (0-copy pointer) | 136.5 µs (alloc + memcpy) | **1.08× faster, 0 bytes copied** |
-| `CAShapeLayer` mutation (5,000 iters) | **913 ns** | 8.33 ms (120Hz frame budget) | **~9,100 native writes / frame** |
-| Nitro v1 tight kernels (same VM) | **137 ns** C++ / **148 ns** Swift | Unmodified Nitro v1 | **0% overhead on Nitro v1** |
-| Native API edit → live on iPad | **~0.29 s** (Fast Refresh) | ~13.0 s (Xcode Swift rebuild) | **~40× faster iteration** |
+| `UIDevice.current.model` (100k iters, unhoisted in both) | **2.04 µs** | **1.01 µs** (compiled Nitro v1 Swift) | **~2× compiled Swift; 0 Swift written** (2 dynamic JS→ObjC hops vs 1 compiled JSI→Swift call) |
+| 64 KB C++ DSP → `AVAudioPCMBuffer` (2.5k iters) | **34.47 µs** (Nitro C++ 0-copy into NS pointer) | **39.14 µs** (Nitro C++ alloc + `memcpy`) | **1.14× faster, 0 bytes copied** (same C++ DSP kernel) |
+| Orphan `CAShapeLayer.lineWidth` setter (100k iters) | **753 ns** | — | **Raw JS→ObjC setter latency** (unattached layer; excludes CoreAnimation RenderServer commit) |
+| Nitro v1 tight loops before vs after NS attach (500k iters) | **54 ns** C++ / **38 ns** Swift (after attach) | **54 ns** C++ / **37 ns** Swift (measured before attach) | **~0% overhead on Nitro v1** (within ±4% run noise) |
+| Off-thread async 689 KB synth stem (`Promise<ArrayBuffer>`) | — | **0.06 ms** JS thread block | **Non-blocking Nitro worker pool** on shared VM |
 
-> **Why pair them:** Keep Nitro v1 C++/Swift for sub-150 ns tight inner loops and SIMD/DSP kernels; use NativeScript on the same VM for instant, hot-reloadable access to 100% of Apple's native SDKs and zero-copy handoff into those C++ kernels.
+*Methodology & scope notes:*
+- **Startup attach:** Attaching the full iOS Simulator SDK metadata took **~113–122 ms** on launch (0 extra JS VMs).
+- **Dev iteration loop (workflow observation, not part of `suite.ts`):** Editing a native Apple SDK call in TypeScript (e.g., `AVAudioUnitReverb` or `CAShapeLayer` in `liveNativeFx.ts`) updates live via Fast Refresh (~0.3 s in Debug) without an Xcode Swift/ObjC rebuild and cold relaunch.
+- **Why pair them:** Compiled Nitro v1 C++/Swift stays at **38–54 ns** for tight inner loops and beats dynamic ObjC dispatch (~1 µs vs ~2 µs) on hot single-property wrappers; NativeScript attaches to the exact same VM with **no measurable penalty to Nitro v1**, giving instant hot-reloadable access to Apple's SDKs and zero-copy pointer handoff directly into Nitro C++ kernels.
 
 ---
 

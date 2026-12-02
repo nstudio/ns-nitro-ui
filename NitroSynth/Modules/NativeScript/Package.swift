@@ -76,7 +76,7 @@ let package = Package(
         .headerSearchPath("../vendor/ns-objc/NativeScript/ffi/objc/hermes"),
         .headerSearchPath("../vendor/ns-objc/metadata-generator/include"),
         .headerSearchPath("../vendor/ns-objc"),
-        .unsafeFlags(["-fno-objc-arc", "-fexceptions", "-frtti", "-w", "-Os"]),
+        .unsafeFlags(["-fno-objc-arc", "-fexceptions", "-frtti", "-w"]),
       ],
       linkerSettings: [
         .linkedFramework("Foundation"),

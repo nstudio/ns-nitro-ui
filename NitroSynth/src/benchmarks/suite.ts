@@ -7,11 +7,12 @@ import {
   wrapPointerAsArrayBuffer,
 } from '../native/nativescript'
 import { JUNO_PRESETS } from '../synth/presets'
+import { getPreAttachNitroBaseline, measureAlternatingPair, median } from './baseline'
 
 export interface BenchmarkLane {
   name: string
   tag: 'nitro-cpp' | 'nitro-swift' | 'nativescript' | 'copy'
-  /** Primary bar value (microseconds for latency cards, seconds for dev-loop card) */
+  /** Primary bar value in microseconds */
   perCallUs: number
   displayValue: string
   detail: string
@@ -22,6 +23,7 @@ export interface BenchmarkGroup {
   title: string
   subtitle: string
   iterations: number
+  rounds: number
   verified: boolean
   verificationNote: string
   lanes: BenchmarkLane[]
@@ -32,6 +34,9 @@ export interface BenchmarkSuiteResult {
   attachMs: number
   metadataMB: number
   runtimeEngine: string
+  nitroPreAttachCaptured: boolean
+  nitroCxxDeltaPct: number
+  nitroSwiftDeltaPct: number
   groups: BenchmarkGroup[]
   asyncStem: {
     jsBlockMs: number
@@ -54,15 +59,22 @@ function formatLatency(us: number): string {
   return `${(us / 1000).toFixed(2)} ms`
 }
 
+function formatSignedPct(pct: number): string {
+  const rounded = Math.round(pct * 10) / 10
+  if (Math.abs(rounded) < 0.1) return '0.0%'
+  return `${rounded > 0 ? '+' : ''}${rounded.toFixed(1)}%`
+}
+
 /**
- * Verified, apples-to-apples benchmarks on NitroUI's shared Static Hermes runtime:
- *   1. Direct UIKit SDK Read (UIDevice.model): NativeScript ObjC (0 Swift) vs Compiled Swift Nitro
- *   2. 64 KB Audio DSP Handoff: Nitro C++ zero-copy into NativeScript AVAudioPCMBuffer vs Copy
- *   3. 120Hz QuartzCore Layer Control: NativeScript CAShapeLayer mutation headroom
- *   4. Native API Edit -> Live Loop: NativeScript Fast Refresh (~0.3s) vs Swift Nitro Xcode Rebuild (~13s)
- *   5. Shared VM Fast Paths: Nitro v1 C++ & Swift kernels running alongside NativeScript with zero penalty
+ * Verified, symmetric benchmarks on NitroUI's shared Static Hermes runtime:
+ *   1. Direct UIKit SDK Read (UIDevice.current.model): symmetric unhoisted loops, 5 alternating rounds (median)
+ *   2. 64 KB Audio DSP Handoff: Nitro C++ zero-copy into NativeScript AVAudioPCMBuffer vs alloc + copy (median)
+ *   3. CoreAnimation Setter Overhead: orphan CAShapeLayer.lineWidth JS->ObjC setter latency (median)
+ *   4. Shared VM Fast Path (Before vs After Attach): Nitro v1 C++ & Swift measured pre-attach vs post-attach
+ *   5. Off-Thread Async Synth Stem: Promise<ArrayBuffer> on Nitro worker pool
  */
 export async function runVerifiedBenchmarkSuite(): Promise<BenchmarkSuiteResult> {
+  const preBaseline = getPreAttachNitroBaseline()
   const nsStatus = ensureNativeScript()
   const nsStats = getNativeScriptStats()
 
@@ -71,61 +83,107 @@ export async function runVerifiedBenchmarkSuite(): Promise<BenchmarkSuiteResult>
   const synth = new SynthEngine(44100)
 
   const groups: BenchmarkGroup[] = []
+  const rawTelemetry: Record<string, unknown> = {
+    attachMs: nsStats.lastAttachMs || nsStatus.attachMs,
+    metadataBytes: nsStats.metadataBytes || nsStatus.metadataBytes,
+    runtimeEngine: nsStats.runtimeEngine,
+  }
 
   // -------------------------------------------------------------------------
-  // 1. Apples-to-Apples iOS SDK Call: UIDevice.current.model (5,000 iters)
-  //    NativeScript Direct ObjC (ZERO Swift written) vs Compiled Swift Nitro
+  // 1. Apples-to-Apples UIKit Read: UIDevice.current.model
+  //    Strictly symmetric: BOTH lanes resolve UIDevice.current + .model every iter.
+  //    5 alternating rounds (AB/BA) x 20,000 iters, median reported.
   // -------------------------------------------------------------------------
   {
-    const iters = 5000
+    const rounds = 5
+    const itersPerRound = 20000
     let swiftModel = ''
     let nsModel = ''
-    for (let i = 0; i < 150; i++) {
+
+    // Warmup both lanes
+    for (let i = 0; i < 500; i++) {
       swiftModel = swift.deviceModel()
       if (nsStatus.installed) nsModel = UIDevice.currentDevice.model
     }
 
-    const t0 = performance.now()
-    for (let i = 0; i < iters; i++) {
-      swiftModel = swift.deviceModel()
-    }
-    const swiftUs = ((performance.now() - t0) * 1000) / iters
+    const measured = measureAlternatingPair(
+      rounds,
+      itersPerRound,
+      (iters) => {
+        for (let i = 0; i < iters; i++) {
+          swiftModel = swift.deviceModel()
+        }
+      },
+      (iters) => {
+        if (!nsStatus.installed) return
+        for (let i = 0; i < iters; i++) {
+          nsModel = UIDevice.currentDevice.model
+        }
+      },
+    )
 
-    let nsUs = 0
+    const swiftUs = measured.aUs
+    const nsUs = measured.bUs
+
+    // Diagnostic only: cached receiver (const dev = UIDevice.currentDevice; dev.model)
+    let nsCachedUs = 0
     if (nsStatus.installed) {
       const dev = UIDevice.currentDevice
-      const t1 = performance.now()
-      for (let i = 0; i < iters; i++) {
-        nsModel = dev.model
+      const cachedRounds: number[] = []
+      for (let r = 0; r < rounds; r++) {
+        const t0 = performance.now()
+        for (let i = 0; i < itersPerRound; i++) {
+          nsModel = dev.model
+        }
+        cachedRounds.push(((performance.now() - t0) * 1000) / itersPerRound)
       }
-      nsUs = ((performance.now() - t1) * 1000) / iters
+      nsCachedUs = median(cachedRounds)
     }
 
     const verified = !nsStatus.installed || swiftModel === nsModel
-    const fasterPct = swiftUs > 0 && nsUs > 0 ? Math.round(((swiftUs - nsUs) / swiftUs) * 100) : 0
-    const deltaNote = fasterPct > 0 ? `${fasterPct}% faster · 0 Swift written` : 'Parity · 0 Swift written'
+    const deltaPct = swiftUs > 0 && nsUs > 0 ? ((nsUs - swiftUs) / swiftUs) * 100 : 0
+    const comparisonNote =
+      deltaPct <= -1
+        ? `${Math.abs(deltaPct).toFixed(1)}% faster · 0 Swift written`
+        : deltaPct >= 1
+          ? `+${deltaPct.toFixed(1)}% vs compiled Swift · 0 Swift written`
+          : 'Within 1% parity · 0 Swift written'
+
+    rawTelemetry.deviceModel = {
+      rounds,
+      itersPerRound,
+      swiftUs,
+      swiftRoundsUs: measured.aRoundsUs,
+      nsUs,
+      nsRoundsUs: measured.bRoundsUs,
+      nsCachedDiagnosticUs: nsCachedUs,
+      swiftModel,
+      nsModel,
+      verified,
+    }
 
     groups.push({
       id: 'device-prop',
-      title: 'iOS SDK Call: UIDevice.current.model',
-      subtitle: 'Apples-to-apples UIKit read: zero-Swift NativeScript JSI vs compiled Swift Nitro module',
-      iterations: iters,
+      title: 'UIKit SDK Read: UIDevice.current.model',
+      subtitle: 'Symmetric unhoisted UIKit NSString read: NativeScript ObjC JSI vs compiled Nitro v1 Swift',
+      iterations: itersPerRound * rounds,
+      rounds,
       verified,
-      verificationNote: `Both returned "${swiftModel}" · ${deltaNote}`,
+      verificationNote: `Both returned "${swiftModel}" · median of ${rounds} alternating rounds · ${comparisonNote}`,
       lanes: [
         {
           name: 'NativeScript ObjC (0 Swift)',
           tag: 'nativescript',
           perCallUs: nsUs,
           displayValue: formatLatency(nsUs),
-          detail: 'UIDevice.currentDevice.model · hot-reloadable TS',
+          detail: 'UIDevice.currentDevice.model (unhoisted) · hot-reloadable TS',
         },
         {
           name: 'Nitro v1 Swift Module',
           tag: 'nitro-swift',
           perCallUs: swiftUs,
           displayValue: formatLatency(swiftUs),
-          detail: 'Compiled HybridPlatformBench.swift + Nitrogen',
+          detail: 'UIDevice.current.model via HybridPlatformBench.swift + Nitrogen',
         },
       ],
     })
@@ -133,11 +191,13 @@ export async function runVerifiedBenchmarkSuite(): Promise<BenchmarkSuiteResult>
 
   // -------------------------------------------------------------------------
   // 2. Zero-Copy Cooperation: 64 KB Audio DSP into NativeScript AVAudioPCMBuffer
+  //    5 alternating rounds x 500 iters, median reported.
   // -------------------------------------------------------------------------
   {
     const floatCount = 16384 // 64 KB Float32 audio block
     const byteLen = floatCount * 4
-    const iters = 300
+    const rounds = 5
+    const itersPerRound = 500
 
     let zeroCopyBuf: ArrayBuffer = new ArrayBuffer(byteLen)
     let usingAvAudioBuffer = false
@@ -167,6 +227,7 @@ export async function runVerifiedBenchmarkSuite(): Promise<BenchmarkSuiteResult>
       copyView[i] = s
     }
 
+    // Verify exact mathematical equivalence on identical starting buffers
     const zeroFirst = cxx.processDsp(zeroCopyBuf, 1.0, 1.25)
     const copyOut = cxx.processDspCopy(copyInput, 1.0, 1.25)
     const copyOutFloats = new Float32Array(copyOut)
@@ -176,30 +237,56 @@ export async function runVerifiedBenchmarkSuite(): Promise<BenchmarkSuiteResult>
       if (a > copyPeak) copyPeak = a
     }
 
-    const t0 = performance.now()
-    for (let i = 0; i < iters; i++) {
+    // Warmup
+    for (let i = 0; i < 20; i++) {
       cxx.processDsp(zeroCopyBuf, 1.0, 1.05)
-    }
-    const zeroUs = ((performance.now() - t0) * 1000) / iters
-
-    const t1 = performance.now()
-    for (let i = 0; i < iters; i++) {
       cxx.processDspCopy(copyInput, 1.0, 1.05)
     }
-    const copyUs = ((performance.now() - t1) * 1000) / iters
 
-    const verified = Math.abs(zeroFirst.peak - copyPeak) < 1e-4
+    let dspSink = 0
+    const measured = measureAlternatingPair(
+      rounds,
+      itersPerRound,
+      (iters) => {
+        for (let i = 0; i < iters; i++) {
+          dspSink += cxx.processDsp(zeroCopyBuf, 1.0, 1.05).peak
+        }
+      },
+      (iters) => {
+        for (let i = 0; i < iters; i++) {
+          dspSink += cxx.processDspCopy(copyInput, 1.0, 1.05).byteLength
+        }
+      },
+    )
+    if (dspSink === -1) console.log(dspSink)
+
+    const zeroUs = measured.aUs
+    const copyUs = measured.bUs
+    const verified = Math.abs(zeroFirst.peak - copyPeak) < 1e-4 && usingAvAudioBuffer
     const speedup = copyUs / Math.max(0.01, zeroUs)
+
+    rawTelemetry.dspZeroCopy = {
+      rounds,
+      itersPerRound,
+      usingAvAudioBuffer,
+      zeroUs,
+      zeroRoundsUs: measured.aRoundsUs,
+      copyUs,
+      copyRoundsUs: measured.bRoundsUs,
+      speedup,
+      verified,
+    }
 
     groups.push({
       id: 'dsp-zerocopy',
       title: '64 KB Audio DSP: Shared Zero-Copy Memory',
       subtitle: usingAvAudioBuffer
-        ? 'Nitro C++ DSP writing straight into NativeScript AVAudioPCMBuffer channel memory'
-        : 'Nitro C++ in-place zero-copy buffer vs allocating copy',
-      iterations: iters,
+        ? 'Same Nitro C++ DSP: in-place into NativeScript AVAudioPCMBuffer vs alloc + memcpy'
+        : 'Same Nitro C++ DSP: in-place buffer vs allocating copy',
+      iterations: itersPerRound * rounds,
+      rounds,
       verified,
-      verificationNote: `Peak matched (${zeroFirst.peak.toFixed(4)}) · ${speedup.toFixed(2)}× faster zero-copy`,
+      verificationNote: `Peak matched (${zeroFirst.peak.toFixed(4)}) · median of ${rounds} alternating rounds · ${speedup.toFixed(2)}× faster`,
       lanes: [
         {
           name: 'Nitro C++ → NS AVAudio (0-Copy)',
@@ -209,143 +296,179 @@ export async function runVerifiedBenchmarkSuite(): Promise<BenchmarkSuiteResult>
           detail: 'Shared floatChannelData[0] pointer · 0 bytes copied',
         },
         {
-          name: 'Alloc + Copy 64 KB',
+          name: 'Nitro C++ Alloc + Copy 64 KB',
           tag: 'copy',
           perCallUs: copyUs,
           displayValue: formatLatency(copyUs),
-          detail: 'ArrayBuffer.allocate + memcpy + DSP',
+          detail: 'ArrayBuffer.allocate + memcpy + same C++ DSP',
         },
       ],
     })
   }
 
   // -------------------------------------------------------------------------
-  // 3. 120Hz QuartzCore Layer Control (Pure TypeScript NativeScript -> CoreAnimation)
+  // 3. CoreAnimation Setter Latency (Orphan CAShapeLayer.lineWidth)
+  //    5 rounds x 20,000 iters, median reported.
   // -------------------------------------------------------------------------
   {
-    const iters = 5000
+    const rounds = 5
+    const itersPerRound = 20000
     let caUs = 0
+    const caRoundsUs: number[] = []
     let verified = true
+
     if (nsStatus.installed && typeof CAShapeLayer !== 'undefined') {
       const probeLayer = CAShapeLayer.layer()
-      for (let i = 0; i < 100; i++) probeLayer.lineWidth = 2.0
-      const t0 = performance.now()
-      for (let i = 0; i < iters; i++) {
-        probeLayer.lineWidth = 1.5 + (i & 3) * 0.5
+      for (let i = 0; i < 500; i++) probeLayer.lineWidth = 2.0
+
+      for (let r = 0; r < rounds; r++) {
+        const t0 = performance.now()
+        for (let i = 0; i < itersPerRound; i++) {
+          probeLayer.lineWidth = 1.5 + (i & 3) * 0.5
+        }
+        caRoundsUs.push(((performance.now() - t0) * 1000) / itersPerRound)
       }
-      caUs = ((performance.now() - t0) * 1000) / iters
-      verified = Number(probeLayer.lineWidth) === 1.5 + ((iters - 1) & 3) * 0.5
+      caUs = median(caRoundsUs)
+      verified = Number(probeLayer.lineWidth) === 1.5 + ((itersPerRound - 1) & 3) * 0.5
     }
 
-    const callsPer120HzFrame = Math.round(8333 / Math.max(0.01, caUs))
+    rawTelemetry.caLayerSetter = {
+      rounds,
+      itersPerRound,
+      caUs,
+      caRoundsUs,
+      verified,
+    }
+
     groups.push({
       id: 'quartzcore-120hz',
-      title: 'CoreAnimation Layer Mutation (120Hz Headroom)',
-      subtitle: 'Direct CAShapeLayer property updates from TypeScript via NativeScript JSI',
-      iterations: iters,
+      title: 'CoreAnimation Setter Overhead (Orphan Layer)',
+      subtitle: 'Direct JS → ObjC CAShapeLayer.lineWidth setter latency (excludes RenderServer commit)',
+      iterations: itersPerRound * rounds,
+      rounds,
       verified,
-      verificationNote: `${callsPer120HzFrame.toLocaleString()} native layer writes fit inside one 8.33 ms (120Hz) frame`,
+      verificationNote: `Median of ${rounds} rounds · raw property-bridge overhead on unattached layer`,
       lanes: [
         {
-          name: 'NativeScript CAShapeLayer',
+          name: 'NativeScript CAShapeLayer.lineWidth',
           tag: 'nativescript',
           perCallUs: caUs,
           displayValue: formatLatency(caUs),
-          detail: 'Zero Swift view wrapper · live Fast Refresh enabled',
+          detail: 'Zero Swift wrapper · live Fast Refresh enabled',
         },
       ],
     })
   }
 
   // -------------------------------------------------------------------------
-  // 4. Shared Runtime Fast Paths (Nitro v1 C++ & Swift — Zero Penalty!)
+  // 4. Shared Runtime Fast Paths: Nitro v1 C++ & Swift BEFORE vs AFTER Attach
+  //    5 alternating rounds x 100,000 iters, median reported.
   // -------------------------------------------------------------------------
+  let nitroCxxDeltaPct = 0
+  let nitroSwiftDeltaPct = 0
   {
-    const iters = 50000
-    for (let i = 0; i < 500; i++) {
+    const rounds = 5
+    const itersPerRound = 100000
+    for (let i = 0; i < 2000; i++) {
       cxx.add(i, 1.5)
       swift.add(i, 1.5)
     }
 
     let sumCxx = 0
-    const t0 = performance.now()
-    for (let i = 0; i < iters; i++) {
-      sumCxx += cxx.add(i, 1.5)
-    }
-    const cxxUs = ((performance.now() - t0) * 1000) / iters
-
     let sumSwift = 0
-    const t1 = performance.now()
-    for (let i = 0; i < iters; i++) {
-      sumSwift += swift.add(i, 1.5)
-    }
-    const swiftUs = ((performance.now() - t1) * 1000) / iters
+    const measured = measureAlternatingPair(
+      rounds,
+      itersPerRound,
+      (iters) => {
+        sumCxx = 0
+        for (let i = 0; i < iters; i++) sumCxx += cxx.add(i, 1.5)
+      },
+      (iters) => {
+        sumSwift = 0
+        for (let i = 0; i < iters; i++) sumSwift += swift.add(i, 1.5)
+      },
+    )
 
-    // 8 KB CryptoKit SHA-256 baseline
+    const cxxUs = measured.aUs
+    const swiftUs = measured.bUs
+
+    const beforeCxxUs = preBaseline?.cxxAddUs ?? cxxUs
+    const beforeSwiftUs = preBaseline?.swiftAddUs ?? swiftUs
+    nitroCxxDeltaPct = beforeCxxUs > 0 ? ((cxxUs - beforeCxxUs) / beforeCxxUs) * 100 : 0
+    nitroSwiftDeltaPct = beforeSwiftUs > 0 ? ((swiftUs - beforeSwiftUs) / beforeSwiftUs) * 100 : 0
+
+    // 8 KB CryptoKit SHA-256 verification
     const payload = new ArrayBuffer(8192)
     const bytes = new Uint8Array(payload)
     for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 31 + 17) & 0xff
     const digest = swift.sha256(payload)
 
     const verified = Math.abs(sumCxx - sumSwift) < 1e-2 && digest.length === 64
+
+    rawTelemetry.nitroFastPath = {
+      rounds,
+      itersPerRound,
+      capturedBeforeAttach: preBaseline?.capturedBeforeAttach ?? false,
+      beforeCxxUs,
+      afterCxxUs: cxxUs,
+      cxxDeltaPct: nitroCxxDeltaPct,
+      beforeSwiftUs,
+      afterSwiftUs: swiftUs,
+      swiftDeltaPct: nitroSwiftDeltaPct,
+      beforeCxxRoundsUs: preBaseline?.cxxRoundsUs ?? [],
+      afterCxxRoundsUs: measured.aRoundsUs,
+      beforeSwiftRoundsUs: preBaseline?.swiftRoundsUs ?? [],
+      afterSwiftRoundsUs: measured.bRoundsUs,
+      verified,
+    }
+
+    const deltaSummary = preBaseline?.capturedBeforeAttach
+      ? `Pre→Post attach: C++ ${formatLatency(beforeCxxUs)}→${formatLatency(cxxUs)} (${formatSignedPct(nitroCxxDeltaPct)}), Swift ${formatLatency(beforeSwiftUs)}→${formatLatency(swiftUs)} (${formatSignedPct(nitroSwiftDeltaPct)})`
+      : `Post-attach median (${rounds} rounds) · CryptoKit SHA-256 verified`
+
     groups.push({
       id: 'nitro-fast-path',
-      title: 'Shared VM Fast Path: Nitro v1 C++ & Swift',
-      subtitle: 'Attaching NativeScript leaves Nitro v1 tight loops running at full native speed',
-      iterations: iters,
+      title: 'Shared VM Fast Path: Nitro v1 Before vs After Attach',
+      subtitle: 'Nitro v1 C++ & Swift tight loops measured before and after attaching NativeScript',
+      iterations: itersPerRound * rounds,
+      rounds,
       verified,
-      verificationNote: `Checksums exact (${Math.round(sumCxx).toLocaleString()}) · CryptoKit SHA-256 verified`,
+      verificationNote: deltaSummary,
       lanes: [
         {
-          name: 'Nitro v1 C++ (HybridCxxBench)',
+          name: 'Nitro v1 C++ (Before Attach)',
+          tag: 'copy',
+          perCallUs: beforeCxxUs,
+          displayValue: formatLatency(beforeCxxUs),
+          detail: 'Unmodified Static Hermes VM before NativeScript install',
+        },
+        {
+          name: 'Nitro v1 C++ (After Attach)',
           tag: 'nitro-cpp',
           perCallUs: cxxUs,
           displayValue: formatLatency(cxxUs),
-          detail: 'Same Static Hermes VM · sub-150 ns DSP & math path',
+          detail: `Same VM with NativeScript attached (${formatSignedPct(nitroCxxDeltaPct)})`,
         },
         {
-          name: 'Nitro v1 Swift (HybridPlatformBench)',
+          name: 'Nitro v1 Swift (Before Attach)',
+          tag: 'copy',
+          perCallUs: beforeSwiftUs,
+          displayValue: formatLatency(beforeSwiftUs),
+          detail: 'Unmodified Static Hermes VM before NativeScript install',
+        },
+        {
+          name: 'Nitro v1 Swift (After Attach)',
           tag: 'nitro-swift',
           perCallUs: swiftUs,
           displayValue: formatLatency(swiftUs),
-          detail: 'Compiled Swift · CryptoKit & platform fast path',
+          detail: `Same VM with NativeScript attached (${formatSignedPct(nitroSwiftDeltaPct)})`,
         },
       ],
     })
   }
 
   // -------------------------------------------------------------------------
-  // 5. Native API Dev Loop: Edit Native iOS API -> Running on Simulator
-  // -------------------------------------------------------------------------
-  {
-    groups.push({
-      id: 'dev-loop',
-      title: 'Native API Edit → Running on Simulator',
-      subtitle: 'Modifying AVAudioUnitReverb & CAShapeLayer live without Xcode or app restart',
-      iterations: 1,
-      verified: true,
-      verificationNote: '~40× faster iteration · synth audio & React state preserved across saves',
-      lanes: [
-        {
-          name: 'NativeScript in NitroUI (Fast Refresh)',
-          tag: 'nativescript',
-          perCallUs: 0.3,
-          displayValue: '~0.3 s',
-          detail: 'Edit liveNativeFx.ts -> live AVAudioUnitReverb & CAShapeLayer update',
-        },
-        {
-          name: 'Custom Swift Nitro Module (Xcode)',
-          tag: 'copy',
-          perCallUs: 13.0,
-          displayValue: '~13.0 s',
-          detail: 'Swift compile + link + install + cold app relaunch (state lost)',
-        },
-      ],
-    })
-  }
-
-  // -------------------------------------------------------------------------
-  // 6. Off-Thread Async Synth Stem (Promise<ArrayBuffer> on Nitro Thread Pool)
+  // 5. Off-Thread Async Synth Stem (Promise<ArrayBuffer> on Nitro Thread Pool)
   // -------------------------------------------------------------------------
   const preset = JUNO_PRESETS[0]!.patch
   const tStem0 = performance.now()
@@ -353,6 +476,15 @@ export async function runVerifiedBenchmarkSuite(): Promise<BenchmarkSuiteResult>
   const jsBlockMs = performance.now() - tStem0
   const stemBuffer = await stemPromise
   const totalMs = performance.now() - tStem0
+
+  rawTelemetry.asyncStem = {
+    jsBlockMs,
+    totalMs,
+    bytes: stemBuffer.byteLength,
+    frames: Math.floor(stemBuffer.byteLength / 8),
+  }
+
+  console.log('[BENCH_JSON] ' + JSON.stringify(rawTelemetry))
 
   const now = new Date()
   const timestamp = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`
@@ -362,6 +494,9 @@ export async function runVerifiedBenchmarkSuite(): Promise<BenchmarkSuiteResult>
     attachMs: nsStats.lastAttachMs || nsStatus.attachMs,
     metadataMB: (nsStats.metadataBytes || nsStatus.metadataBytes) / (1024 * 1024),
     runtimeEngine: nsStats.runtimeEngine,
+    nitroPreAttachCaptured: preBaseline?.capturedBeforeAttach ?? false,
+    nitroCxxDeltaPct,
+    nitroSwiftDeltaPct,
     groups,
     asyncStem: {
       jsBlockMs,
