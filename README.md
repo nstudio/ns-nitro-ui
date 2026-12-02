@@ -7,6 +7,8 @@ This repository includes:
 - **`NitroSynth/Modules/NativeScript`** — drop-in local NitroUI module that attaches NativeScript's ObjC JSI runtime directly onto NitroUI's existing main-thread Static Hermes `jsi::Runtime`.
 - **`NitroSynth`** — a working 1982 Roland JUNO-60 polyphonic synthesizer demo combining NitroUI React 19 UI, a Nitro v1 C++ DSP kernel (`Modules/SynthEngine`), pure-TypeScript NativeScript `AVAudioEngine` / `CAShapeLayer` / `UIView.extend` multi-touch glissando, and live apples-to-apples benchmarks.
 
+https://github.com/user-attachments/assets/3a1196ec-b5ce-43f8-b80b-6c6647156cda
+
 ---
 
 ## How It Works
