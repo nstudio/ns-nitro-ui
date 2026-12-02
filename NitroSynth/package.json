@@ -1,0 +1,29 @@
+{
+  "dependencies": {
+    "nitro-ui-core": "0.2.1",
+    "nitro-ui-renderer": "0.2.1",
+    "nitro-ui-navigation": "0.2.1",
+    "nitro-ui-glass": "0.2.1",
+    "nitro-ui-cli": "0.2.1",
+    "react": "19.3.0",
+    "app-nativescript": "workspace:*",
+    "app-synthengine": "workspace:*"
+  },
+  "workspaces": [
+    "Modules/*"
+  ],
+  "name": "nitrosynth",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "postinstall": "nitro-ui prepare",
+    "start": "nitro-ui start",
+    "ios": "nitro-ui ios",
+    "android": "nitro-ui android",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.0",
+    "typescript": "7.0.2"
+  }
+}

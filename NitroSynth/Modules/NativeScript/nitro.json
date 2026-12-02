@@ -1,0 +1,22 @@
+{
+  "environment": "bare",
+  "cxxNamespace": [
+    "app",
+    "nativescript"
+  ],
+  "apple": {
+    "moduleName": "NativeScript"
+  },
+  "android": {
+    "namespace": [
+      "app",
+      "nativescript"
+    ],
+    "cxxLibName": "NativeScript"
+  },
+  "ignorePaths": [
+    "**/node_modules",
+    "**/.build",
+    "**/.swiftpm"
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "environment": "bare",
+  "cxxNamespace": [
+    "app",
+    "synthengine"
+  ],
+  "apple": {
+    "moduleName": "SynthEngine"
+  },
+  "android": {
+    "namespace": [
+      "app",
+      "synthengine"
+    ],
+    "cxxLibName": "SynthEngine"
+  },
+  "ignorePaths": [
+    "**/node_modules",
+    "**/.build",
+    "**/.swiftpm"
+  ]
+}
